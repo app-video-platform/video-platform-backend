@@ -225,10 +225,10 @@ class CommerceCheckoutIntegrationTest {
                         .cookie(authCookie(unrelated)))
                 .andExpect(status().isForbidden());
 
-        assertThrows(
-                UnsupportedProductOperationException.class,
-                () -> productService.deleteProductById(product.getId().toString())
-        );
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/products/{id}", product.getId())
+                        .cookie(authCookie(creator), csrfCookie())
+                        .header("X-XSRF-TOKEN", CSRF))
+                .andExpect(status().isConflict());
     }
 
     private UUID checkoutOrderId(CourseProduct product, String idempotencyKey) throws Exception {

@@ -44,5 +44,8 @@
     <include file="db/changelog/scripts/38-create-product-landing-page-config.sql" />
     <include file="db/changelog/scripts/39-create-consultation-availability.sql" />
     <include file="db/changelog/scripts/40-create-product-media.sql" />
+    <include file="db/changelog/scripts/41-preserve-consultation-price-cents.sql" />
+    <include file="db/changelog/scripts/42-align-profile-text-limits.sql" />
+    <include file="db/changelog/scripts/43-create-download-upload-receipts.sql" />
 
 </databaseChangeLog>

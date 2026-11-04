@@ -81,6 +81,9 @@ class ProductServiceRoutingTest {
     @Mock
     private ProductMediaService productMediaService;
 
+    @Mock
+    private ProductContentDeletionGuard contentDeletionGuard;
+
     private ProductService service;
 
     @BeforeEach
@@ -104,7 +107,8 @@ class ProductServiceRoutingTest {
                 membershipFeedEntryRepository,
                 membershipProductRepository,
                 presentationCleanupService,
-                productMediaService
+                productMediaService,
+                contentDeletionGuard
         );
 
         Mockito.clearInvocations(courseHandler, downloadHandler, consultationHandler);
@@ -144,6 +148,24 @@ class ProductServiceRoutingTest {
         assertEquals(response, service.updateProduct(dto));
         verify(downloadHandler).updateProduct(dto);
         verifyNoInteractions(courseHandler, consultationHandler);
+    }
+
+    @Test
+    void deniedDeletesStopBeforeAnyCleanupForEveryProductType() {
+        for (ProductType type : ProductType.values()) {
+            DownloadProduct product = new DownloadProduct(); product.setId(UUID.randomUUID()); product.setType(type);
+            User owner = new User(); owner.setUserId(UUID.randomUUID()); product.setUser(owner);
+            when(productRepository.findById(product.getId())).thenReturn(Optional.of(product));
+            Mockito.doThrow(new org.springframework.security.access.AccessDeniedException("Not the owner"))
+                    .when(productAuthorizationService).requireOwnerOrAdmin(product);
+            assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                    () -> service.deleteProductById(product.getId().toString()));
+            assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                    () -> service.deleteProduct(owner.getUserId().toString(),product.getId().toString(),type.name()));
+        }
+        verifyNoInteractions(entitlementRepository,commerceOrderRepository,membershipFeedEntryRepository,
+                membershipProductRepository,presentationCleanupService,productMediaService,
+                courseHandler,downloadHandler,consultationHandler,adminAuditService);
     }
 
     @Test
@@ -263,7 +285,8 @@ class ProductServiceRoutingTest {
                 membershipFeedEntryRepository,
                 membershipProductRepository,
                 presentationCleanupService,
-                productMediaService
+                productMediaService,
+                contentDeletionGuard
         );
         Mockito.clearInvocations(courseHandler, downloadHandler, consultationHandler);
 

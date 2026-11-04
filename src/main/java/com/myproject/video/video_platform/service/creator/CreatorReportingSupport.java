@@ -36,7 +36,7 @@ public final class CreatorReportingSupport {
     }
 
     public static String name(User user) {
-        return (user.getFirstName() + " " + user.getLastName()).trim();
+        return user.displayName();
     }
 
     public static Set<UUID> qualifyingCustomerIds(

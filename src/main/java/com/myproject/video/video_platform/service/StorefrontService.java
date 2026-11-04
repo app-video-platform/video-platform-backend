@@ -74,6 +74,8 @@ public class StorefrontService {
         config.setTypography(request.theme().typography());
         config.setFeaturedProductId(featuredId);
         config.getProductOrderIds().clear();
+        // Delete old positions before inserting their permutation within this transaction.
+        if (config.getId() != null) configRepository.flush();
         config.getProductOrderIds().addAll(orderIds);
         return configDto(configRepository.save(config));
     }
@@ -159,7 +161,7 @@ public class StorefrontService {
     private static StorefrontDtos.PublicCreator publicCreator(User creator) {
         List<SocialMediaLinkResponse> links = creator.getSocialLinks().stream().map(link ->
                 new SocialMediaLinkResponse(link.getId(), link.getPlatform(), link.getUrl(), link.getCreatedAt())).toList();
-        String displayName = (creator.getFirstName() + " " + creator.getLastName()).trim();
+        String displayName = creator.displayName();
         return new StorefrontDtos.PublicCreator(creator.getUserId().toString(), displayName, null,
                 creator.getTitle(), creator.getTaglineMission(), creator.getBio(), creator.getWebsite(),
                 creator.getPublicEmail(), null, links);

@@ -20,6 +20,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import org.springframework.transaction.annotation.Transactional;
+import com.myproject.video.video_platform.repository.products.download.DownloadUploadReceiptRepository;
+import com.myproject.video.video_platform.entity.products.download.DownloadUploadReceipt;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.core.exception.SdkException;
+import org.springframework.security.access.AccessDeniedException;
+import java.time.Instant;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -36,16 +43,19 @@ public class FilesService {
     private String s3mediaBucket;
 
     private final SpacesS3Service spacesS3Service;
+    private final DownloadUploadReceiptRepository uploadReceipts;
     private final SectionDownloadProductRepository sectionRepository;
     private final DownloadProductRepository downloadProductRepository;
     private final FileDownloadProductRepository fileRepository;
     private final ProductRepository productRepository;
     private final ProductAuthorizationService productAuthorizationService;
+    private final ProductContentDeletionGuard contentDeletionGuard;
 
 
     /**
      * Build key, check ownership, sign URL, return all info.
      */
+    @Transactional
     public PresignedUrlResponseDto generateLegacyPresignedUrl(
             String sectionIdStr,
             String folderTypeStr,
@@ -65,9 +75,19 @@ public class FilesService {
         dto.setPresignedUrl(presigned);
         dto.setKey(key);
         dto.setFileUrl(fileUrl);
+        var receipt = new DownloadUploadReceipt();
+        receipt.setId(fileId);
+        receipt.setObjectKey(key);
+        receipt.setOwnerId(section.getDownloadProduct().getUser().getUserId());
+        receipt.setProductId(section.getDownloadProduct().getId());
+        receipt.setSectionId(section.getId());
+        receipt.setFileName(filename);
+        receipt.setExpiresAt(Instant.now().plus(expiration));
+        uploadReceipts.save(receipt);
         return dto;
     }
 
+    @Transactional
     public PresignedUrlResponseDto generatePresignedUrl(
             String productIdStr,
             String sectionIdStr,
@@ -86,6 +106,15 @@ public class FilesService {
         dto.setPresignedUrl(presigned);
         dto.setKey(key);
         dto.setFileUrl(fileUrl);
+        var receipt = new DownloadUploadReceipt();
+        receipt.setId(fileId);
+        receipt.setObjectKey(key);
+        receipt.setOwnerId(section.getDownloadProduct().getUser().getUserId());
+        receipt.setProductId(section.getDownloadProduct().getId());
+        receipt.setSectionId(section.getId());
+        receipt.setFileName(filename);
+        receipt.setExpiresAt(Instant.now().plus(expiration));
+        uploadReceipts.save(receipt);
         return dto;
     }
 
@@ -129,6 +158,10 @@ public class FilesService {
 
         String userId     = section.getDownloadProduct().getUser().getUserId().toString();
         String sectionId  = section.getId().toString();
+        if (filename == null || filename.isBlank() || filename.length() > 255
+                || filename.contains("/") || filename.contains("\\") || filename.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Invalid upload filename");
+        }
         String safeName   = filename.replaceAll("\\s+", "_");
         return String.join("/",
                 "users-content",
@@ -139,62 +172,97 @@ public class FilesService {
         );
     }
 
+    @Transactional
     public FileS3UploadResponseDto confirmUpload(ConfirmUploadRequestDto dto) {
         SectionDownloadProduct section = authorizeSectionUpload(dto.getSectionId());
 
-        FileDownloadProduct fileEntity = new FileDownloadProduct();
-        fileEntity.setFileName(dto.getFileName());
-        fileEntity.setUserId(section.getDownloadProduct().getUser().getUserId());
-        fileEntity.setSection(section);
-        fileEntity.setSize(dto.getFileSize());
-        fileEntity.setPath(dto.getKey());
-        fileEntity.setFileType(dto.getFileType());
-        fileEntity.setUploadedAt(LocalDateTime.now());
-        fileEntity.setDownloadCount(0);
-        fileEntity = fileRepository.save(fileEntity);
-        section.getDownloadProduct().setUpdatedAt(LocalDateTime.now());
-        downloadProductRepository.save(section.getDownloadProduct());
-
-        FileS3UploadResponseDto resp = new FileS3UploadResponseDto();
-        resp.setFileId  (fileEntity.getId().toString());
-        resp.setFileName(fileEntity.getFileName());
-
-        resp.setUrl(dto.getFileUrl() != null
-                ? dto.getFileUrl()
-                : cdnEndpointUrl + "/" + s3mediaBucket + "/" + dto.getKey());
-        return resp;
+        return confirmAuthorized(section, dto);
     }
 
-    public FileS3UploadResponseDto confirmUpload(
-            String productIdStr,
-            String sectionIdStr,
-            ConfirmUploadRequestDto dto
-    ) {
+    @Transactional
+    public FileS3UploadResponseDto confirmUpload(String productIdStr, String sectionIdStr, ConfirmUploadRequestDto dto) {
         SectionDownloadProduct section = authorizeSectionUpload(productIdStr, sectionIdStr);
+        if (dto.getSectionId() != null && !sectionIdStr.equals(dto.getSectionId())) {
+            throw new IllegalArgumentException("Upload section does not match request path");
+        }
+        return confirmAuthorized(section, dto);
+    }
 
+    private FileS3UploadResponseDto confirmAuthorized(SectionDownloadProduct section, ConfirmUploadRequestDto dto) {
+        DownloadObjectKeyScope.requireMatchingSection(dto.getKey(), section);
+        var receipt = uploadReceipts.findByObjectKey(dto.getKey())
+                .orElseThrow(() -> new IllegalArgumentException("Upload was not issued by this server"));
+        if (!receipt.getOwnerId().equals(section.getDownloadProduct().getUser().getUserId())
+                || !receipt.getProductId().equals(section.getDownloadProduct().getId())
+                || !receipt.getSectionId().equals(section.getId())
+                || !receipt.getFileName().equals(dto.getFileName())) {
+            throw new AccessDeniedException("Upload receipt does not match this file");
+        }
+        String requestedType = normalizeContentType(dto.getFileType());
+        if (dto.getFileSize() == null || dto.getFileSize() < 0) {
+            throw new IllegalArgumentException("Invalid upload metadata");
+        }
+        String url = cdnEndpointUrl + "/" + s3mediaBucket + "/" + receipt.getObjectKey();
+        if (dto.getFileUrl() != null && !url.equals(dto.getFileUrl())) {
+            throw new IllegalArgumentException("Upload URL does not match server-issued URL");
+        }
+        if (receipt.getConfirmedFileId() != null) {
+            FileDownloadProduct previous = fileRepository.findById(receipt.getConfirmedFileId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Confirmed file no longer exists"));
+            if (previous.getSize() != dto.getFileSize() || !previous.getFileType().equals(requestedType)) {
+                throw new IllegalArgumentException("Confirmed upload metadata cannot be changed");
+            }
+            return uploadResponse(previous, url);
+        }
+        if (!receipt.getExpiresAt().isAfter(Instant.now())) {
+            throw new IllegalArgumentException("Upload receipt expired; request a new upload URL");
+        }
+        HeadObjectResponse metadata;
+        try {
+            metadata = spacesS3Service.head(receipt.getObjectKey());
+        } catch (SdkException ex) {
+            throw new IllegalArgumentException("Uploaded object could not be verified; retry after upload completes");
+        }
+        if (metadata == null || metadata.contentLength() == null || !metadata.contentLength().equals(dto.getFileSize())
+                || !normalizeContentType(metadata.contentType()).equals(requestedType)) {
+            throw new IllegalArgumentException("Uploaded object does not match confirmation metadata");
+        }
         FileDownloadProduct fileEntity = new FileDownloadProduct();
-        fileEntity.setFileName(dto.getFileName());
-        fileEntity.setUserId(section.getDownloadProduct().getUser().getUserId());
+        fileEntity.setFileName(receipt.getFileName());
+        fileEntity.setUserId(receipt.getOwnerId());
         fileEntity.setSection(section);
-        fileEntity.setSize(dto.getFileSize());
-        fileEntity.setPath(dto.getKey());
-        fileEntity.setFileType(dto.getFileType());
+        fileEntity.setSize(metadata.contentLength());
+        fileEntity.setPath(receipt.getObjectKey());
+        fileEntity.setFileType(normalizeContentType(metadata.contentType()));
         fileEntity.setUploadedAt(LocalDateTime.now());
         fileEntity.setDownloadCount(0);
         fileEntity = fileRepository.save(fileEntity);
-
+        receipt.setConfirmedFileId(fileEntity.getId());
+        uploadReceipts.save(receipt);
         section.getDownloadProduct().setUpdatedAt(LocalDateTime.now());
         downloadProductRepository.save(section.getDownloadProduct());
-
-        FileS3UploadResponseDto resp = new FileS3UploadResponseDto();
-        resp.setFileId(fileEntity.getId().toString());
-        resp.setFileName(fileEntity.getFileName());
-        resp.setUrl(dto.getFileUrl() != null
-                ? dto.getFileUrl()
-                : cdnEndpointUrl + "/" + s3mediaBucket + "/" + dto.getKey());
-        return resp;
+        return uploadResponse(fileEntity, url);
     }
 
+    private String normalizeContentType(String value) {
+        // Browsers legitimately report no MIME type for unknown file extensions.
+        String type = value == null || value.isBlank() ? "application/octet-stream"
+                : value.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+        if (!type.matches("[A-Za-z0-9!#$&^_.+\\-]+/[A-Za-z0-9!#$&^_.+\\-]+")) {
+            throw new IllegalArgumentException("Invalid upload MIME type");
+        }
+        return type;
+    }
+
+    private FileS3UploadResponseDto uploadResponse(FileDownloadProduct file, String url) {
+        FileS3UploadResponseDto response = new FileS3UploadResponseDto();
+        response.setFileId(file.getId().toString());
+        response.setFileName(file.getFileName());
+        response.setUrl(url);
+        return response;
+    }
+
+    @Transactional
     public void deleteFile(String productIdStr, String sectionIdStr, String fileIdStr) {
         SectionDownloadProduct section = authorizeSectionUpload(productIdStr, sectionIdStr);
 
@@ -207,6 +275,8 @@ public class FilesService {
             );
         }
 
+        contentDeletionGuard.requireContentRemains(section.getDownloadProduct(), file.getId(), ProductContentDeletionGuard.Removal.FILE);
+        section.getFiles().removeIf(existing -> file.getId().equals(existing.getId()));
         fileRepository.delete(file);
         section.getDownloadProduct().setUpdatedAt(LocalDateTime.now());
         downloadProductRepository.save(section.getDownloadProduct());

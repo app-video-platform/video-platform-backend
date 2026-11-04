@@ -62,8 +62,10 @@ public class ProductLandingPageService {
         config.setMarketingDescription(request.marketingDescription());
         config.setHeroLayout(request.heroLayout());
         config.getVisibleSections().clear();
-        config.getVisibleSections().addAll(request.visibleSections());
         config.getSectionOrder().clear();
+        // Delete old positions before inserting their permutation within this transaction.
+        if (config.getId() != null) configRepository.flush();
+        config.getVisibleSections().addAll(request.visibleSections());
         config.getSectionOrder().addAll(request.sectionOrder());
         return dto(configRepository.save(config));
     }

@@ -64,7 +64,7 @@ public class CalendarDtos {
         private String provider;
         @Schema(description = "Primary account email when available", example = "amelia.hughes@example.com")
         private String accountEmail;
-        @Schema(description = "Timestamp when the access token expires", example = "2024-05-01T10:00:00Z")
+        @Schema(description = "Token expiry timestamp; null when the provider did not supply one", nullable = true, example = "2024-05-01T10:00:00Z")
         private Instant expiresAt;
     }
 }

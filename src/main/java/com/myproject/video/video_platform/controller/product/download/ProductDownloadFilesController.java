@@ -44,6 +44,7 @@ public class ProductDownloadFilesController {
         return ResponseEntity.ok(response);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "Confirm a server-issued Download upload", description = "Requires an unexpired upload receipt for this owner, Product, section and filename, and matching object size/MIME metadata verified in Spaces. Successful retries return the same file. Unissued, foreign, expired and missing uploads are rejected.")
     @PostMapping("/confirm-upload")
     public ResponseEntity<FileS3UploadResponseDto> confirmUpload(
             @PathVariable("productId") String productId,
@@ -54,6 +55,8 @@ public class ProductDownloadFilesController {
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "Remove authoring content", description = "Published Courses must retain a section and a lesson; Published Downloads must retain a confirmed file. Hide the Product before removing its final required content.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "Removal would leave a Published Product without required content; response contains field-keyed errors")
     @DeleteMapping("/{fileId}")
     public ResponseEntity<Void> deleteFile(
             @PathVariable("productId") String productId,

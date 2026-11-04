@@ -139,7 +139,21 @@ Dokku uses the host’s Nginx to route traffic to your Docker containers.
   dokku ports:set video-platform http:80:8080
   dokku ps:restart video-platform
   ```
-4. Visit http://YOUR_DROPLET_IP to see your app.
+4. Set the app-scoped raw upload cap to match the largest default media upload:
+  ```bash
+  dokku nginx:set video-platform client-max-body-size 100m
+  dokku proxy:build-config video-platform
+  ```
+  Images still have a 10 MiB application limit; promo videos have a 100 MiB
+  application limit. Keep the proxy cap aligned if these configured limits
+  change. The deployment workflow persists this setting before pushing code.
+  For an unauthenticated proxy regression check from your Mac:
+  ```bash
+  python3 scripts/check-media-proxy.py https://YOUR_API_HOST
+  ```
+  This checks the transport boundary without signing in or creating media;
+  it does not prove authenticated upload, storage, or playback.
+5. Visit http://YOUR_DROPLET_IP to see your app.
 
 
 ## Common Issues

@@ -14,7 +14,6 @@ import com.myproject.video.video_platform.entity.products.membership.MembershipP
 import com.myproject.video.video_platform.entity.user.User;
 import org.springframework.stereotype.Component;
 
-import java.util.StringJoiner;
 
 @Component
 public class ProductConverter {
@@ -52,15 +51,6 @@ public class ProductConverter {
     public ProductMinimised mapProductMinimisedToResponse(Product p) {
         User user = p.getUser();
 
-        StringJoiner sj = new StringJoiner(" ");
-        if (user.getFirstName() != null) {
-            sj.add(user.getFirstName().trim());
-        }
-        if (user.getLastName() != null) {
-            sj.add(user.getLastName().trim());
-        }
-        String fullName = sj.toString();
-
         return new ProductMinimised(
                 p.getId(),
                 p.getName(),
@@ -73,7 +63,7 @@ public class ProductConverter {
                 p.getCurrency() == null ? "EUR" : p.getCurrency().name(),
                 p.getImage(),
                 p.getUser().getUserId(),
-                fullName,
+                user.displayName(),
                 user.getTitle(),
                 p.getCreatedAt(),
                 p.getUpdatedAt()

@@ -57,7 +57,7 @@ public class DownloadFilesController implements DownloadFilesApiDoc {
     public ResponseEntity<FileS3UploadResponseDto> confirmUpload(
             @RequestBody ConfirmUploadRequestDto dto) {
 
-        log.info("Confirming upload for section={}, key={}", dto.getSectionId(), dto.getKey());
+        log.info("Confirming upload for section={}", dto.getSectionId());
         FileS3UploadResponseDto response = filesService.confirmUpload(dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }

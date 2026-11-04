@@ -1,5 +1,6 @@
 package com.myproject.video.video_platform.service.product.course;
 
+import com.myproject.video.video_platform.service.product.ProductContentDeletionGuard;
 import com.myproject.video.video_platform.dto.products.course.CourseSectionCreateRequestDto;
 import com.myproject.video.video_platform.dto.products.course.CourseSectionResponseDto;
 import com.myproject.video.video_platform.dto.products.course.CourseSectionUpdateRequestDto;
@@ -26,6 +27,7 @@ public class CourseSectionService {
     private final CourseProductRepository courseRepo;
     private final CourseSectionRepository sectionRepo;
     private final ProductAuthorizationService productAuthorizationService;
+    private final ProductContentDeletionGuard contentDeletionGuard;
 
     /**
      * POST /api/products/{productId}/sections
@@ -80,12 +82,15 @@ public class CourseSectionService {
         touchProductUpdatedAt(section.getCourse());
     }
 
+    @Transactional
     public void deleteSection(String id) {
         Optional<CourseSection> sectionOptional = sectionRepo.findById(UUID.fromString(id));
         if (sectionOptional.isPresent()) {
             productAuthorizationService.requireOwnerOrAdmin(sectionOptional.get().getCourse());
 
             CourseProduct course = sectionOptional.get().getCourse();
+            contentDeletionGuard.requireContentRemains(course, sectionOptional.get().getId(), ProductContentDeletionGuard.Removal.SECTION);
+            course.getSections().removeIf(existing -> sectionOptional.get().getId().equals(existing.getId()));
             sectionRepo.delete(sectionOptional.get());
             touchProductUpdatedAt(course);
             log.info("Deleted succesfully a Course section: {}", id);

@@ -56,8 +56,9 @@ public class AuthService {
         this.csrfProvider = csrfProvider;
     }
 
+    @Transactional
     public void register(RegisterRequest request) {
-        log.info("Register request: {}", request);
+        log.info("Registration request received");
 
         Optional<User> userOptional = userRepository.findByEmail(request.getEmail());
         if (userOptional.isPresent()) {
@@ -76,7 +77,7 @@ public class AuthService {
             user.setRoles(Collections.singleton(userRole));
 
             userRepository.save(user);
-            log.info("User registered and token will be sent : {}", user);
+            log.info("Preparing verification for new user {}", user.getUserId());
 
             verificationTokenService.createAndSendToken(user);
             //TODO: send welcome email
@@ -152,7 +153,6 @@ public class AuthService {
                 .orElseThrow(() -> new UserNotFoundException("No account with email: " + userEmail));
 
         String jwtToken = jwtProvider.generateToken(user);
-        String csrfToken = csrfProvider.generateCsrfToken();
         String refreshToken = refreshTokenService.createRefreshToken(userEmail);
 
         // JWT Cookie
@@ -175,7 +175,20 @@ public class AuthService {
         refreshCookie.setAttribute("SameSite", "None");
         response.addCookie(refreshCookie);
 
-        // CSRF Cookie
+        addCsrfCookie(response, csrfProvider.generateCsrfToken());
+    }
+
+    public String getOrIssueCsrfToken(HttpServletRequest request, HttpServletResponse response) {
+        String existing = extractCookie(request, "XSRF-TOKEN");
+        if (existing != null && !existing.isBlank()) {
+            return existing;
+        }
+        String token = csrfProvider.generateCsrfToken();
+        addCsrfCookie(response, token);
+        return token;
+    }
+
+    private void addCsrfCookie(HttpServletResponse response, String csrfToken) {
         Cookie csrfCookie = new Cookie("XSRF-TOKEN", csrfToken);
         csrfCookie.setHttpOnly(false);
         csrfCookie.setSecure(true);

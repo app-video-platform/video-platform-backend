@@ -61,7 +61,9 @@ class ProductFileAccessServiceTest {
         file = new FileDownloadProduct();
         file.setId(UUID.randomUUID());
         file.setSection(section);
-        file.setPath("private/file.zip");
+        var owner = new com.myproject.video.video_platform.entity.user.User();
+        owner.setUserId(UUID.randomUUID()); product.setUser(owner);
+        file.setPath("users-content/"+owner.getUserId()+"/download_section_files/"+section.getId()+"/"+UUID.randomUUID()+"_file.zip");
     }
 
     @Test
@@ -78,11 +80,21 @@ class ProductFileAccessServiceTest {
     }
 
     @Test
+    void historicalForeignObjectAliasCannotBeSigned() {
+        when(productRepository.findById(product.getId())).thenReturn(Optional.of(product));
+        when(fileRepository.findById(file.getId())).thenReturn(Optional.of(file));
+        file.setPath(file.getPath().replace(product.getUser().getUserId().toString(),UUID.randomUUID().toString()));
+        assertThrows(AccessDeniedException.class,()->service.createDownloadUrl(product.getId(),file.getId()));
+        verifyNoInteractions(spacesS3Service);
+        assertEquals(0,file.getDownloadCount());
+    }
+
+    @Test
     void entitledDownloadGetsShortLivedSignedUrl() {
         when(productRepository.findById(product.getId())).thenReturn(Optional.of(product));
         when(fileRepository.findById(file.getId())).thenReturn(Optional.of(file));
         when(spacesS3Service.generatePresignedUrlForGet(
-                "private/file.zip",
+                file.getPath(),
                 Duration.ofMinutes(10)
         )).thenReturn("https://signed.example/file");
 

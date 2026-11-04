@@ -65,6 +65,7 @@ public class ProductService {
     private final MembershipProductRepository membershipProductRepository;
     private final ProductPresentationCleanupService presentationCleanupService;
     private final ProductMediaService productMediaService;
+    private final ProductContentDeletionGuard contentDeletionGuard;
 
     public ProductService(UserRepository userRepository,
                           DownloadProductRepository downloadProductRepository,
@@ -80,7 +81,8 @@ public class ProductService {
                           MembershipFeedEntryRepository membershipFeedEntryRepository,
                           MembershipProductRepository membershipProductRepository,
                           ProductPresentationCleanupService presentationCleanupService,
-                          ProductMediaService productMediaService) {
+                          ProductMediaService productMediaService,
+                          ProductContentDeletionGuard contentDeletionGuard) {
         this.userRepository = userRepository;
         this.downloadProductRepository = downloadProductRepository;
         this.productRepository = productRepository;
@@ -95,6 +97,7 @@ public class ProductService {
         this.membershipProductRepository = membershipProductRepository;
         this.presentationCleanupService = presentationCleanupService;
         this.productMediaService = productMediaService;
+        this.contentDeletionGuard = contentDeletionGuard;
 
         // Convert the set of handlers into a map: ProductType -> handler
         this.handlers = handlerSet.stream()
@@ -121,16 +124,20 @@ public class ProductService {
         return enrich(getProductStrategyHandler(product.getType().name()).getProductById(product.getId().toString()));
     }
 
+    @Transactional
     public AbstractProductResponseDto updateProduct(AbstractProductRequestDto dto) {
         Product before = getProductEntity(dto.getId());
+        contentDeletionGuard.lockForMutation(before);
         String beforeSummary = productSummary(before);
         AbstractProductResponseDto response = getProductStrategyHandler(dto.getType()).updateProduct(dto);
         recordAdminProductAction("PRODUCT_UPDATE", beforeSummary, response);
         return enrich(response);
     }
 
+    @Transactional
     public AbstractProductResponseDto patchProduct(String productId, JsonNode payload) {
         Product product = getProductEntity(productId);
+        contentDeletionGuard.lockForMutation(product);
         String beforeSummary = productSummary(product);
         AbstractProductRequestDto dto = mapPatchPayload(product, payload);
         AbstractProductResponseDto response = getProductStrategyHandler(product.getType().name()).updateProduct(dto);
@@ -172,6 +179,10 @@ public class ProductService {
     @Transactional
     public void deleteProduct(String userId, String productId, String productType) {
         Product before = getProductEntity(productId);
+        productAuthorizationService.requireOwnerOrAdmin(before);
+        if (!before.getType().name().equalsIgnoreCase(productType)) {
+            throw new IllegalArgumentException("Product type does not match the stored Product");
+        }
         requireProductCanBeDeleted(before.getId());
         String beforeSummary = productSummary(before);
         entitlementRepository.deleteAllByProductId(before.getId());
@@ -185,6 +196,7 @@ public class ProductService {
     @Transactional
     public void deleteProductById(String productId) {
         Product product = getProductEntity(productId);
+        productAuthorizationService.requireOwnerOrAdmin(product);
         requireProductCanBeDeleted(product.getId());
         String beforeSummary = productSummary(product);
         entitlementRepository.deleteAllByProductId(product.getId());

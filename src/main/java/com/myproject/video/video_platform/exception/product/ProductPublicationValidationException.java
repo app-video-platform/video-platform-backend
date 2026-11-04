@@ -9,7 +9,11 @@ public class ProductPublicationValidationException extends RuntimeException {
     private final Map<String, String> errors;
 
     public ProductPublicationValidationException(Map<String, String> errors) {
-        super("Product is not ready to publish");
+        this("Product is not ready to publish", errors);
+    }
+
+    public ProductPublicationValidationException(String message, Map<String, String> errors) {
+        super(message);
         this.errors = Map.copyOf(errors);
     }
 }

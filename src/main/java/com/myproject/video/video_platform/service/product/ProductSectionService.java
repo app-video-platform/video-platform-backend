@@ -48,6 +48,7 @@ public class ProductSectionService {
     private final CourseSectionRepository courseSectionRepository;
     private final SectionDownloadProductRepository downloadSectionRepository;
     private final ProductAuthorizationService productAuthorizationService;
+    private final ProductContentDeletionGuard contentDeletionGuard;
 
     @Transactional
     public ProductSectionResponseDto createSection(String productId, ProductSectionCreateRequestDto dto) {
@@ -142,6 +143,8 @@ public class ProductSectionService {
     private void deleteCourseSection(UUID productId, String sectionId) {
         CourseSection section = loadCourseSection(productId, sectionId);
         CourseProduct course = section.getCourse();
+        contentDeletionGuard.requireContentRemains(course, section.getId(), ProductContentDeletionGuard.Removal.SECTION);
+        course.getSections().removeIf(existing -> section.getId().equals(existing.getId()));
         courseSectionRepository.delete(section);
         touchCourse(course);
     }
@@ -187,6 +190,8 @@ public class ProductSectionService {
     private void deleteDownloadSection(UUID productId, String sectionId) {
         SectionDownloadProduct section = loadDownloadSection(productId, sectionId);
         DownloadProduct product = section.getDownloadProduct();
+        contentDeletionGuard.requireContentRemains(product, section.getId(), ProductContentDeletionGuard.Removal.SECTION);
+        product.getSectionDownloadProducts().removeIf(existing -> section.getId().equals(existing.getId()));
         downloadSectionRepository.delete(section);
         touchDownloadProduct(product);
     }

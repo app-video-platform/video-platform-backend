@@ -190,8 +190,28 @@ public class ConsultationProductConverter {
             }
             replacement.add(day);
         }
+        // Retain weekday identities: inserting a replacement before orphan deletion
+        // would violate the unique (consultation_product_id, weekday) key.
+        Map<ConsultationAvailabilityDay.Weekday, ConsultationAvailabilityDay> existing =
+                new EnumMap<>(ConsultationAvailabilityDay.Weekday.class);
+        entity.getWeeklyAvailability().forEach(day -> existing.put(day.getWeekday(), day));
+        List<ConsultationAvailabilityDay> merged = new java.util.ArrayList<>();
+        for (ConsultationAvailabilityDay requestedDay : replacement) {
+            ConsultationAvailabilityDay day = existing.get(requestedDay.getWeekday());
+            if (day == null) {
+                merged.add(requestedDay);
+            } else {
+                day.setEnabled(requestedDay.isEnabled());
+                day.getWindows().clear();
+                for (ConsultationAvailabilityWindow window : requestedDay.getWindows()) {
+                    window.setDay(day);
+                    day.getWindows().add(window);
+                }
+                merged.add(day);
+            }
+        }
         entity.getWeeklyAvailability().clear();
-        entity.getWeeklyAvailability().addAll(replacement);
+        entity.getWeeklyAvailability().addAll(merged);
     }
 
     private List<ConsultationProductDetailsDto.AvailabilityDayDto> toAvailabilityDto(ConsultationProduct entity) {
@@ -217,7 +237,7 @@ public class ConsultationProductConverter {
         ConsultationProductDetailsDto.ConnectedCalendarDto c = new ConsultationProductDetailsDto.ConnectedCalendarDto();
         c.setId(cal.getId().toString());
         c.setProvider(cal.getProvider().name());
-        c.setExpiresAt(cal.getExpiresAt().toString());
+        c.setExpiresAt(cal.getExpiresAt() == null ? null : cal.getExpiresAt().toString());
         return c;
     }
 

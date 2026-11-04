@@ -53,6 +53,8 @@ public class ProductAuthoringController {
         return ResponseEntity.ok(response);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "Remove authoring content", description = "Published Courses must retain a section and a lesson; Published Downloads must retain a confirmed file. Hide the Product before removing its final required content.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "Removal would leave a Published Product without required content; response contains field-keyed errors")
     @DeleteMapping("/{sectionId}")
     public ResponseEntity<Void> deleteSection(
             @PathVariable("productId") String productId,
@@ -83,6 +85,8 @@ public class ProductAuthoringController {
         return ResponseEntity.ok(response);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "Remove authoring content", description = "Published Courses must retain a section and a lesson; Published Downloads must retain a confirmed file. Hide the Product before removing its final required content.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "Removal would leave a Published Product without required content; response contains field-keyed errors")
     @DeleteMapping("/{sectionId}/lessons/{lessonId}")
     public ResponseEntity<Void> deleteLesson(
             @PathVariable("productId") String productId,

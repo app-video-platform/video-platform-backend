@@ -29,7 +29,7 @@ public interface ConsultationCalendarsApiDoc {
 
     @Operation(
             summary = "Init calendar connect",
-            description = "Creates a signed OAuth state and redirect URL for the requested provider. Requires the teacher to be authenticated.",
+            description = "Creates signed OAuth state and a redirect URL for OAuth providers. Requires Creator or Admin. Microsoft query values are encoded; use the returned URL unchanged. Initialization does not create a connection.",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     description = "Provider selection and optional login hint",
                     required = true,
@@ -55,7 +55,7 @@ public interface ConsultationCalendarsApiDoc {
             @ApiResponse(responseCode = "200", description = "Calendar connected",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = CalendarDtos.ConnectedCalendarResponse.class))),
-            @ApiResponse(responseCode = "400", description = "State mismatch or provider unsupported",
+            @ApiResponse(responseCode = "400", description = "State mismatch, unsupported provider, or invalid provider token response",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = ErrorResponse.class)))
     })

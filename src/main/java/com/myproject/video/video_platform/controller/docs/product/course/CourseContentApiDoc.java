@@ -138,6 +138,7 @@ public interface CourseContentApiDoc {
             description = "Deletes a course section and cascades lessons after verifying ownership."
     )
     @ApiResponses({
+            @ApiResponse(responseCode = "422", description = "Hide the Course before removing its final required section or lesson"),
             @ApiResponse(responseCode = "200", description = "Section deleted",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = String.class),
@@ -156,6 +157,7 @@ public interface CourseContentApiDoc {
             description = "Removes a lesson from a section. Operation is restricted to the product owner."
     )
     @ApiResponses({
+            @ApiResponse(responseCode = "422", description = "Hide the Course before removing its final required section or lesson"),
             @ApiResponse(responseCode = "200", description = "Lesson deleted",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = String.class),

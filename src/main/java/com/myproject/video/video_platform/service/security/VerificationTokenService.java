@@ -44,7 +44,7 @@ public class VerificationTokenService {
                 user,
                 Instant.now().plusSeconds(86400) // 1 day expiry
         );
-        log.info("Create token for user: {}", user);
+        log.info("Creating verification token for user {}", user.getUserId());
         tokenRepository.save(verificationToken);
 
         String link = frontendUrl + "/verify-email?token=" + token;

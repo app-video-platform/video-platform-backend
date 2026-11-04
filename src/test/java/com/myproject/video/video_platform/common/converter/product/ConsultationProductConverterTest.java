@@ -145,15 +145,20 @@ class ConsultationProductConverterTest {
                 .refreshTokenEnc("enc2")
                 .expiresAt(ZonedDateTime.now())
                 .build();
-        Mockito.when(calendarRepository.findAllByTeacherId(teacherId)).thenReturn(List.of(cal));
+        ConnectedCalendar withoutExpiry = ConnectedCalendar.builder().id(UUID.randomUUID())
+                .teacherId(teacherId).provider(ConnectedCalendar.Provider.MICROSOFT).build();
+        Mockito.when(calendarRepository.findAllByTeacherId(teacherId)).thenReturn(List.of(cal, withoutExpiry));
 
         ConsultationProductResponseDto dto = converter.toDto(entity);
         assertEquals("CONSULTATION", dto.getType());
         assertNotNull(dto.getDetails());
         assertNotNull(dto.getDetails().getConnectedCalendars());
-        assertEquals(1, dto.getDetails().getConnectedCalendars().size());
+        assertEquals(2, dto.getDetails().getConnectedCalendars().size());
         assertEquals(cal.getId().toString(), dto.getDetails().getConnectedCalendars().get(0).getId());
         assertEquals("GOOGLE", dto.getDetails().getConnectedCalendars().get(0).getProvider());
+        assertEquals(cal.getExpiresAt().toString(), dto.getDetails().getConnectedCalendars().get(0).getExpiresAt());
+        assertNull(dto.getDetails().getConnectedCalendars().get(1).getExpiresAt());
+        assertEquals("MICROSOFT", dto.getDetails().getConnectedCalendars().get(1).getProvider());
     }
 
     @Test

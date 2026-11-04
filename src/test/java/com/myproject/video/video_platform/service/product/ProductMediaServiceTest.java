@@ -53,8 +53,26 @@ class ProductMediaServiceTest {
         assertTrue(response.getUrl().startsWith("https://cdn.example.com/products/"));
         verify(authorization).requireOwnerOrAdmin(product);
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
-        verify(spaces).upload(key.capture(), any(), eq(3L), eq("image/png"));
+        verify(spaces).uploadPublicProductMedia(key.capture(), any(), eq(3L), eq("image/png"));
         assertTrue(key.getValue().contains(product.getId().toString()));
+    }
+
+    @Test
+    void thumbnailsAndPromoVideosUseThePublicPresentationUploadPath() {
+        service.replaceThumbnail(product.getId(), new ByteArrayInputStream(new byte[]{1}), 1, "image/jpeg");
+        service.replacePromo(product.getId(), new ByteArrayInputStream(new byte[]{2}), 1, "video/mp4");
+        verify(spaces).uploadPublicProductMedia(contains("/thumbnail/"), any(), eq(1L), eq("image/jpeg"));
+        verify(spaces).uploadPublicProductMedia(contains("/promo_video/"), any(), eq(1L), eq("video/mp4"));
+    }
+
+    @Test
+    void storagePermissionFailureCannotCreateReadyMetadataOrReplaceThumbnail() {
+        doThrow(new RuntimeException("synthetic storage permission failure")).when(spaces)
+                .uploadPublicProductMedia(anyString(), any(), anyLong(), anyString());
+        assertThrows(ProductMediaException.class, () -> service.replaceThumbnail(product.getId(),
+                new ByteArrayInputStream(new byte[]{1}), 1, "image/png"));
+        verifyNoInteractions(media);
+        verify(products, never()).save(any());
     }
 
     @Test
@@ -72,12 +90,20 @@ class ProductMediaServiceTest {
     @Test
     void reorderRequiresCompleteDuplicateFreeSet() {
         ProductMedia first = gallery(0); ProductMedia second = gallery(1);
-        when(media.findAllByProductIdAndKindOrderByGalleryPositionAsc(product.getId(), ProductMedia.Kind.GALLERY_IMAGE))
+        when(media.findGalleryForUpdate(product.getId(), ProductMedia.Kind.GALLERY_IMAGE))
                 .thenReturn(List.of(first, second));
         assertThrows(ProductMediaException.class, () -> service.reorder(product.getId(), List.of(first.getId(), first.getId())));
         var reordered = service.reorder(product.getId(), List.of(second.getId(), first.getId()));
         assertEquals(second.getId(), reordered.get(0).getId());
         assertEquals(0, second.getGalleryPosition()); assertEquals(1, first.getGalleryPosition());
+    }
+
+    @Test
+    void bulkCleanupRequiresOwnershipBeforeReadingMediaOrDeletingObjects() {
+        doThrow(new org.springframework.security.access.AccessDeniedException("Not owner"))
+                .when(authorization).requireOwnerOrAdmin(product);
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,()->service.removeAll(product.getId()));
+        verifyNoInteractions(media,spaces);
     }
 
     @Test

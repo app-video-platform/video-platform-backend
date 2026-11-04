@@ -14,6 +14,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.InputStream;
 import java.util.*;
@@ -81,12 +83,16 @@ public class ProductMediaService {
     @Transactional
     public List<ProductGalleryImageDto> reorder(UUID productId, List<UUID> ids) {
         owned(productId);
-        List<ProductMedia> current = media.findAllByProductIdAndKindOrderByGalleryPositionAsc(productId, ProductMedia.Kind.GALLERY_IMAGE);
+        List<ProductMedia> current = media.findGalleryForUpdate(productId, ProductMedia.Kind.GALLERY_IMAGE);
         if (ids == null || ids.size() != current.size() || new HashSet<>(ids).size() != ids.size()
                 || !new HashSet<>(ids).equals(current.stream().map(ProductMedia::getId).collect(java.util.stream.Collectors.toSet()))) {
             throw new ProductMediaException("Gallery order must contain every gallery image exactly once");
         }
         Map<UUID, ProductMedia> byId = new HashMap<>(); current.forEach(item -> byId.put(item.getId(), item));
+        // Park rows in unused negative positions before assigning a permutation.
+        // The row locks keep overlapping reorders from sharing temporary positions.
+        for (int i = 0; i < current.size(); i++) current.get(i).setGalleryPosition(-1 - i);
+        media.saveAllAndFlush(current);
         for (int i = 0; i < ids.size(); i++) byId.get(ids.get(i)).setGalleryPosition(i);
         media.saveAll(current);
         return ids.stream().map(byId::get).map(this::gallery).toList();
@@ -108,6 +114,7 @@ public class ProductMediaService {
 
     @Transactional
     public void removeAll(UUID productId) {
+        owned(productId);
         List<ProductMedia> all = media.findAllByProductId(productId);
         media.deleteAllByProductId(productId); media.flush();
         all.forEach(this::deleteObjectQuietly);
@@ -134,7 +141,7 @@ public class ProductMediaService {
         };
         String filename = UUID.randomUUID() + "." + extension;
         String key = "products/" + product.getUser().getUserId() + "/" + product.getId() + "/" + kind.name().toLowerCase(Locale.ROOT) + "/" + filename;
-        try { spaces.upload(key, body, size, type); }
+        try { spaces.uploadPublicProductMedia(key, body, size, type); }
         catch (RuntimeException ex) { throw new ProductMediaException("Product media upload failed", ex); }
         ProductMedia item = new ProductMedia(); item.setProductId(product.getId()); item.setKind(kind); item.setObjectKey(key);
         item.setCdnUrl(cdnEndpoint + "/" + key); item.setFileName(filename); item.setMimeType(type); item.setSize(size);
@@ -152,8 +159,18 @@ public class ProductMediaService {
         if (item == null) return; media.delete(item); media.flush(); deleteObjectQuietly(item);
     }
     private void deleteObjectQuietly(ProductMedia item) {
-        try { spaces.delete(item.getObjectKey()); }
-        catch (RuntimeException ex) { log.warn("Failed to remove orphaned Product media object {}", item.getObjectKey(), ex); }
+        Runnable cleanup = () -> {
+            try { spaces.delete(item.getObjectKey()); }
+            catch (RuntimeException ex) { log.warn("Failed to remove orphaned Product media object {}", item.getObjectKey(), ex); }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { cleanup.run(); }
+            });
+        } else {
+            cleanup.run();
+        }
     }
     private ProductGalleryImageDto gallery(ProductMedia item) {
         return new ProductGalleryImageDto(item.getId(), item.getCdnUrl(), item.getFileName(), item.getMimeType(), item.getSize(),

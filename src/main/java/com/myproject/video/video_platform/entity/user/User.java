@@ -57,10 +57,13 @@ public class User {
 
     private String title;
 
+    @Column(length = 1000)
     private String bio;
 
+    @Column(length = 500)
     private String taglineMission;
 
+    @Column(length = 255)
     private String website;
 
     private String city;
@@ -107,6 +110,12 @@ public class User {
         this.password = password;
         this.enabled = false;
         this.createdAt = Instant.now();
+    }
+
+    public String displayName() {
+        String given = firstName == null ? "" : firstName.strip();
+        String family = lastName == null ? "" : lastName.strip();
+        return (given + " " + family).strip();
     }
 
     public void addSocialLink(SocialMediaLink link) {

@@ -9,6 +9,7 @@ import com.myproject.video.video_platform.repository.products.ProductRepository;
 import com.myproject.video.video_platform.repository.products.download.FileDownloadProductRepository;
 import com.myproject.video.video_platform.service.digitalocean.SpacesS3Service;
 import lombok.RequiredArgsConstructor;
+import com.myproject.video.video_platform.service.product.DownloadObjectKeyScope;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +46,7 @@ public class ProductFileAccessService {
             );
         }
 
+        DownloadObjectKeyScope.requireMatchingSection(file.getPath(), file.getSection());
         file.setDownloadCount(file.getDownloadCount() + 1);
         fileRepository.save(file);
         return spacesS3Service.generatePresignedUrlForGet(

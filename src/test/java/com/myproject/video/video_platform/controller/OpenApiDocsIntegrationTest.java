@@ -33,6 +33,15 @@ class OpenApiDocsIntegrationTest {
 
         JsonNode root = objectMapper.readTree(result.getResponse().getContentAsString());
 
+        JsonNode register = root.path("paths").path("/api/auth/register").path("post");
+        assertEquals("Register new user", register.path("summary").asText());
+        JsonNode registrationFailures = register.path("responses").path("400")
+                .path("content").path("application/json").path("schema").path("oneOf");
+        java.util.Set<String> failureSchemas = new java.util.HashSet<>();
+        registrationFailures.forEach(schema -> failureSchemas.add(schema.path("$ref").asText()));
+        assertEquals(java.util.Set.of("#/components/schemas/ValidationErrorResponse",
+                "#/components/schemas/ErrorResponse"), failureSchemas);
+
         JsonNode createProduct = root.path("paths").path("/api/products").path("post");
         assertFalse(createProduct.isMissingNode());
         assertEquals("Create product", createProduct.path("summary").asText());

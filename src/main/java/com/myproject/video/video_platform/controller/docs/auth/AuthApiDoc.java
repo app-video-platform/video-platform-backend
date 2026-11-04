@@ -19,13 +19,22 @@ import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
+import java.util.Map;
+
 public interface AuthApiDoc {
 
     @Operation(
-            summary = "Register new teacher",
-            description = "Creates a disabled teacher account and issues a verification email. Duplicate emails are rejected.",
+            summary = "Get a CSRF token before registration",
+            description = "Call with credentials before registration. Use the returned token in the X-XSRF-TOKEN header and send the matching XSRF-TOKEN cookie."
+    )
+    @ApiResponse(responseCode = "200", description = "CSRF token available in the token response field")
+    ResponseEntity<Map<String, String>> csrf(HttpServletRequest request, HttpServletResponse response);
+
+    @Operation(
+            summary = "Register new user",
+            description = "Creates a disabled USER account and submits a verification email. New account and token persistence roll back if email submission fails, allowing registration retry. Duplicate emails are rejected.",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
-                    description = "Registration details for the new teacher",
+                    description = "Registration details for the new user",
                     required = true,
                     content = @Content(
                             mediaType = MediaType.APPLICATION_JSON_VALUE,
@@ -42,9 +51,9 @@ public interface AuthApiDoc {
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = String.class),
                             examples = @ExampleObject(value = "\"User registered successfully.\""))),
-            @ApiResponse(responseCode = "400", description = "Validation failed",
+            @ApiResponse(responseCode = "400", description = "Validation failed or verification email submission failed; failed new registration is rolled back",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
-                            schema = @Schema(implementation = ValidationErrorResponse.class))),
+                            schema = @Schema(oneOf = {ValidationErrorResponse.class, ErrorResponse.class}))),
             @ApiResponse(responseCode = "401", description = "Email already in use",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = ErrorResponse.class)))

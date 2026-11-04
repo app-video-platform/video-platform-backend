@@ -1,6 +1,8 @@
 package com.myproject.video.video_platform.service.digitalocean;
 
 import jakarta.annotation.PostConstruct;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -8,6 +10,8 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.ObjectCannedACL;
+import java.util.regex.Pattern;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -25,6 +29,9 @@ import java.io.InputStream;
 @Service
 @Slf4j
 public class SpacesS3Service {
+    private static final String UUID_SEGMENT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+    private static final Pattern PUBLIC_MEDIA_KEY = Pattern.compile("products/" + UUID_SEGMENT + "/" + UUID_SEGMENT
+            + "/(?:thumbnail|gallery_image|promo_video)/" + UUID_SEGMENT + "\\.(?:jpg|png|webp|gif|mp4|webm)");
     @Value("${digitalocean.spaces.accessKey}")
     private String accessKey;
 
@@ -91,9 +98,18 @@ public class SpacesS3Service {
         return presigned.url().toString();
     }
 
-    public void upload(String key, InputStream stream, long contentLength, String contentType) {
+    public HeadObjectResponse head(String key) {
+        return s3Client.headObject(HeadObjectRequest.builder()
+                .bucket(bucketMedia).key(key).build());
+    }
+
+    /** Public presentation assets only; protected Downloads use private presigned uploads. */
+    public void uploadPublicProductMedia(String key, InputStream stream, long contentLength, String contentType) {
+        if (key == null || !PUBLIC_MEDIA_KEY.matcher(key).matches()) {
+            throw new IllegalArgumentException("Public uploads require a canonical Product presentation key");
+        }
         PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucketMedia).key(key).contentType(contentType).build();
+                .bucket(bucketMedia).key(key).contentType(contentType).acl(ObjectCannedACL.PUBLIC_READ).build();
         s3Client.putObject(request, RequestBody.fromInputStream(stream, contentLength));
     }
 

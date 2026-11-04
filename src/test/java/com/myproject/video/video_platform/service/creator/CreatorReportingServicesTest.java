@@ -97,7 +97,7 @@ class CreatorReportingServicesTest {
 
     @Test
     void customerPopulationIncludesFreeAccessAndExcludesFailedOnlyUsers() {
-        User freeUser = user("Free", "Learner", "free@example.test");
+        User freeUser = user("Free", null, "free@example.test");
         User failedUser = user("Failed", "Only", "failed@example.test");
         UUID productId = UUID.randomUUID();
         ProductEntitlement free = entitlement(freeUser, productId, EntitlementSource.FREE_ENROLLMENT);
@@ -113,7 +113,9 @@ class CreatorReportingServicesTest {
         var page = customersService.customers(0, 10, null, "buyer", null, "none", "name-asc");
         assertEquals(1, page.totalElements());
         assertEquals(freeUser.getUserId().toString(), page.content().get(0).id());
+        assertEquals("Free", page.content().get(0).name());
         var detail = customersService.customer(freeUser.getUserId());
+        assertEquals("Free", detail.name());
         assertEquals("free", detail.access().get(0).source());
         assertEquals("buyer", detail.relationshipStatus());
         assertEquals("none", detail.membershipState());

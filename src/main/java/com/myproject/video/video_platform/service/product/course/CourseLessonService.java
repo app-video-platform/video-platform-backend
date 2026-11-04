@@ -1,5 +1,6 @@
 package com.myproject.video.video_platform.service.product.course;
 
+import com.myproject.video.video_platform.service.product.ProductContentDeletionGuard;
 import com.myproject.video.video_platform.common.enums.products.course.LessonType;
 import com.myproject.video.video_platform.common.enums.products.ProductType;
 import com.myproject.video.video_platform.dto.products.authoring.ProductLessonCreateRequestDto;
@@ -37,6 +38,7 @@ public class CourseLessonService {
     private final CourseSectionRepository sectionRepo;
     private final CourseLessonRepository lessonRepo;
     private final ProductAuthorizationService productAuthorizationService;
+    private final ProductContentDeletionGuard contentDeletionGuard;
 
     /**
      * POST /api/sections/{sectionId}/lessons
@@ -187,16 +189,21 @@ public class CourseLessonService {
         CourseLesson lesson = loadLesson(section.getId(), lessonId);
 
         CourseProduct course = lesson.getSection().getCourse();
+        contentDeletionGuard.requireContentRemains(course, lesson.getId(), ProductContentDeletionGuard.Removal.LESSON);
+        lesson.getSection().getLessons().removeIf(existing -> lesson.getId().equals(existing.getId()));
         lessonRepo.delete(lesson);
         touchProductUpdatedAt(course);
     }
 
-public void deleteLesson(String userId, String lessonId) {
+    @Transactional
+    public void deleteLesson(String userId, String lessonId) {
         Optional<CourseLesson> lessonOptional = lessonRepo.findById(UUID.fromString(lessonId));
         if (lessonOptional.isPresent()) {
             productAuthorizationService.requireOwnerOrAdmin(lessonOptional.get().getSection().getCourse());
 
             CourseProduct course = lessonOptional.get().getSection().getCourse();
+            contentDeletionGuard.requireContentRemains(course, lessonOptional.get().getId(), ProductContentDeletionGuard.Removal.LESSON);
+            lessonOptional.get().getSection().getLessons().removeIf(existing -> lessonOptional.get().getId().equals(existing.getId()));
             lessonRepo.delete(lessonOptional.get());
             touchProductUpdatedAt(course);
             log.info("Deleted succesfully a Course lesson: {}", lessonId);

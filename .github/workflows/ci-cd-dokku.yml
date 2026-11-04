@@ -71,6 +71,18 @@ jobs:
           ssh-keyscan -p "$PORT" -H "$DOKKU_HOST" >> ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
+      - name: Configure media upload proxy limit
+        env:
+          DOKKU_HOST: ${{ secrets.DOKKU_HOST }}
+          DOKKU_APP_NAME: ${{ secrets.DOKKU_APP_NAME }}
+          DOKKU_SSH_PORT: ${{ secrets.DOKKU_SSH_PORT }}
+        run: |
+          PORT="${DOKKU_SSH_PORT:-22}"
+          [[ "$DOKKU_APP_NAME" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "Invalid Dokku app name"; exit 1; }
+          # Git push regenerates the proxy config using this persisted app setting.
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -p "$PORT" \
+            "dokku@$DOKKU_HOST" nginx:set "$DOKKU_APP_NAME" client-max-body-size 100m
+
       - name: Push to Dokku
         env:
           DOKKU_HOST: ${{ secrets.DOKKU_HOST }}

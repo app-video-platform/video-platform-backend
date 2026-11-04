@@ -107,7 +107,14 @@ Cross-cutting behavior includes:
 ## Authentication and Security
 
 Authentication endpoints are under `/api/auth` and include registration, email
-verification, login, logout, token refresh, and Google sign-in.
+verification, login, logout, token refresh, and Google sign-in. New local
+registration wraps account/role/token persistence and synchronous verification
+email submission in one transaction. Provider rejection or I/O failure rolls
+back the new registration so the same email can retry; provider acceptance
+does not establish mailbox delivery. SendGrid is injected through `MailConfig`
+so transport failure tests exercise the actual mail service without network
+mail delivery. Registration/token creation logs exclude password-bearing DTOs
+and User entities.
 
 The backend uses stateless Spring Security with JWT-based access. Access and
 refresh tokens are managed as cookies. The refresh endpoint reads the
@@ -117,6 +124,11 @@ refresh tokens are managed as cookies. The refresh endpoint reads the
 Spring Security's built-in CSRF mechanism is disabled because a custom
 `CsrfFilter` provides the application's CSRF behavior. JWT authentication runs
 before that filter.
+
+The local backend includes a guest CSRF bootstrap at `GET /api/auth/csrf`.
+The credentialed request returns a non-cacheable JSON token and issues the
+matching cookie when needed. Registration clients must send credentials and
+include the returned token in the `X-XSRF-TOKEN` header on the POST.
 
 URL-level public access currently includes:
 
@@ -177,6 +189,10 @@ supports search and summary reads.
 Publication is server-authoritative on create, PUT, and PATCH. Publishing
 requires a name for every type, Course content, a confirmed Download file, or
 complete Consultation price/duration/method/availability as appropriate.
+Published Courses and Downloads also reject deletion of their final required
+lesson/file or containing section with HTTP 422. Hide the Product before
+removing that content. Parent-row locks serialize deletion and publication
+updates so concurrent removals cannot bypass minimum content requirements.
 Membership publishing remains blocked. Readiness failures return HTTP 422 with
 a field-keyed issue map; thumbnails and connected calendars are warnings, not
 publication requirements.
@@ -216,7 +232,9 @@ because Product inheritance is table-per-class. Product responses expose
 `imageUrl`, ordered `galleryImages`, and `promoVideo`. Images accept JPEG, PNG,
 WebP, and GIF up to 10 MB; promo video accepts MP4 and WebM up to 100 MB. Limits
 are configurable. Replacements, removals, and Product deletion remove active
-metadata and make best-effort object deletions.
+metadata and schedule best-effort object deletions only after a successful
+transaction commit. Product deletion authorizes the caller before cleanup;
+transaction rollback must not delete existing media objects.
 
 Membership authoring uses the aggregate rooted at
 `/api/products/{productId}/membership`, with nested content endpoints and a
@@ -284,6 +302,15 @@ are unavailable to callers who lack owner/Admin access.
 Download delivery resolves the file through its Product and section, verifies
 content access, and returns a time-limited URL rather than exposing a permanent
 storage URL in Product payloads.
+
+Download upload URLs now persist a short-lived receipt bound to the owner,
+Product, section, filename, and object key. Canonical and legacy confirmation
+lock that receipt, verify completed object size/MIME metadata in Spaces, and
+record the file once. A successful retry returns the existing file. Unissued,
+expired, foreign, or missing uploads cannot create file metadata. Existing
+protected-file keys are also checked against their owner/section namespace
+before download signing. Receipts are removed when their section or owner is
+deleted; receipt expiry rejects late confirmation but does not delete objects.
 
 ## Commerce Foundation
 
@@ -369,8 +396,15 @@ support across providers; the implementation throws explicit errors for
 unsupported provider operations.
 
 Calendar connection state is tied to the authenticated user and protected by
-signed state. Stored provider token material is handled through the calendar
-crypto configuration.
+signed state. Microsoft consent URLs strictly encode query values,
+including the redirect URI, scopes and optional login hint, while retaining
+the signed state. Consent initialization creates no connection row. Microsoft
+token responses must contain a nonblank string access token before encryption
+and persistence; unusable or malformed responses are rejected. Microsoft
+token requests use structured form encoding so the original code, secret,
+redirect URI and scopes survive provider form decoding. Stored provider token material is handled through the calendar
+crypto configuration. Provider token expiry is optional; connection lists and
+Consultation summaries retain a null expiry without dropping the connection.
 
 ## Admin Capabilities
 
@@ -441,7 +475,9 @@ still giving developers the context Swagger cannot express well.
 
 DigitalOcean Spaces stores uploaded assets. Presigned upload and confirmation
 flows exist for protected learning/download files. Product marketing-media raw
-bodies are proxied through the backend to owner/Product-scoped public CDN keys;
+bodies are proxied through the backend to owner/Product-scoped public CDN keys
+with object-level `public-read` ACLs. The public upload method accepts only
+canonical Product presentation keys;
 protected Download delivery still creates an authorized download URL.
 
 SendGrid is used for email flows such as account verification. Google sign-in
@@ -449,7 +485,11 @@ uses Google's token verification libraries.
 
 The repository deploys through `.github/workflows/ci-cd-dokku.yml`. Pull
 requests and pushes to `main` run Maven tests. A successful push to `main` is
-then deployed to Dokku using repository secrets.
+then deployed to Dokku using repository secrets. The deploy job sets the
+app-scoped Nginx body limit to `100m` before pushing, matching the largest
+default raw-media upload. `scripts/check-media-proxy.py` checks that public
+proxy boundary without authentication or storage changes. Keep this cap and
+check aligned with configured image/video limits.
 
 The README primarily documents deployment and local startup. It does not fully
 describe current architecture or domain behavior; this file and the codebase
@@ -508,9 +548,6 @@ Not currently implemented as complete backend capabilities:
   values. Do not copy them elsewhere. Move secrets and signing material to
   environment-managed configuration and rotate exposed credentials as a
   separate security task.
-- Current authentication logging can include registration request fields and
-  serialized User data, including password material. Redact these logs and avoid
-  logging sensitive DTOs or entities.
 - The development role switch defaults to enabled unless overridden by the
   environment; production configuration must disable it deliberately.
 - Swagger's docs-profile user is currently configured in code and should be

@@ -112,7 +112,7 @@ public class CalendarIntegrationService {
                         .id(c.getId())
                         .provider(c.getProvider().name())
                         .accountEmail(null) // optional
-                        .expiresAt(c.getExpiresAt().toInstant())
+                        .expiresAt(c.getExpiresAt() == null ? null : c.getExpiresAt().toInstant())
                         .build())
                 .toList();
     }

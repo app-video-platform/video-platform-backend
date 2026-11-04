@@ -67,7 +67,7 @@ public class ConsultationProductDetailsDto {
         private String id;
         @Schema(description = "Calendar provider", example = "GOOGLE")
         private String provider;
-        @Schema(description = "Token expiry timestamp", example = "2024-05-01T10:00:00Z")
+        @Schema(description = "Token expiry timestamp; null when the provider did not supply one", nullable = true, example = "2024-05-01T10:00:00Z")
         private String expiresAt;
     }
 

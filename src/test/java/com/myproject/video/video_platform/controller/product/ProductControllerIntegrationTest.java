@@ -90,6 +90,9 @@ class ProductControllerIntegrationTest {
     @Autowired
     private ConnectedCalendarRepository connectedCalendarRepository;
 
+    @Autowired
+    private com.myproject.video.video_platform.repository.products.download.DownloadUploadReceiptRepository uploadReceipts;
+
     @MockBean
     private CurrentUserService currentUserService;
     @MockBean
@@ -652,6 +655,19 @@ class ProductControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.details.weeklyAvailability[0].windows", hasSize(1)));
 
+        // Repeated edits of an existing weekday must not insert duplicate day rows.
+        for (String end : List.of("12:00", "13:00")) {
+            String update = "{\"consultationDetails\":{\"weeklyAvailability\":[{\"day\":\"MONDAY\",\"enabled\":true,\"windows\":[{\"startTime\":\"09:00\",\"endTime\":\"" + end + "\"}]}]}}";
+            mockMvc.perform(patch("/api/products/{id}", id)
+                            .contentType(MediaType.APPLICATION_JSON).content(update))
+                    .andExpect(status().isOk());
+            consultationProductRepository.flush();
+            mockMvc.perform(get("/api/products/{id}", id))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.details.weeklyAvailability[0].windows", hasSize(1)))
+                    .andExpect(jsonPath("$.details.weeklyAvailability[0].windows[0].endTime").value(end));
+        }
+
         mockMvc.perform(patch("/api/products/{id}", id)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"consultationDetails\":{\"weeklyAvailability\":[]}}"))
@@ -920,6 +936,178 @@ class ProductControllerIntegrationTest {
     }
 
     @Test
+    void publishedCourseCannotLoseItsLastLessonOrRequiredSection() throws Exception {
+        User owner=persistUser("published-content-owner@example.test"); currentUser.set(owner.getUserId());
+        UUID id=createCourseProduct(owner); UUID section=getDraftSectionId(id);
+        createCourseLesson(owner,section,"First","ARTICLE");createCourseLesson(owner,section,"Last","ARTICLE");
+        var lessons=courseLessonRepository.findAll().stream().filter(l->l.getSection().getId().equals(section)).toList();
+        UUID first=lessons.get(0).getId();UUID last=lessons.get(1).getId();
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PUBLISHED\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/lessons/{lesson}",id,section,first)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/lessons/{lesson}",id,section,last))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.errors['details.lessons']").exists());
+        mockMvc.perform(delete("/api/products/course/section/lesson").param("userId",owner.getUserId().toString()).param("id",last.toString()))
+                .andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,section)).andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(delete("/api/products/course/section").param("userId",owner.getUserId().toString()).param("id",section.toString()))
+                .andExpect(status().isUnprocessableEntity());
+        var emptyResult=mockMvc.perform(post("/api/products/{id}/sections",id).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"Empty section\",\"position\":2}")).andExpect(status().isCreated()).andReturn();
+        UUID empty=UUID.fromString(objectMapper.readTree(emptyResult.getResponse().getContentAsString()).get("id").asText());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,section)).andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,empty)).andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/products/{id}",id)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.details.sections[0].lessons",hasSize(1)));
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"description\":\"Still valid\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"HIDDEN\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/lessons/{lesson}",id,section,last)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/products/course/section").param("userId",owner.getUserId().toString()).param("id",section.toString()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void publishedDownloadCannotLoseItsLastFileOrFileGroup() throws Exception {
+        User owner=persistUser("published-file-owner@example.test"); currentUser.set(owner.getUserId());
+        UUID id=createDownloadProduct(owner,"Files");UUID section=getDownloadSectionId(id);
+        Mockito.when(spacesS3Service.head(Mockito.anyString())).thenReturn(
+                software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder().contentLength(1L).contentType("text/plain").build());
+        UUID first=confirmSyntheticDownloadFile(id,section,"first.txt");UUID last=confirmSyntheticDownloadFile(id,section,"last.txt");
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PUBLISHED\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/files/{file}",id,section,first)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/files/{file}",id,section,last))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.errors['details.files']").exists());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,section)).andExpect(status().isUnprocessableEntity());
+        var emptyResult=mockMvc.perform(post("/api/products/{id}/sections",id).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"Empty group\",\"position\":2}")).andExpect(status().isCreated()).andReturn();
+        UUID empty=UUID.fromString(objectMapper.readTree(emptyResult.getResponse().getContentAsString()).get("id").asText());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,empty)).andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/products/{id}",id)).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.details.sections[0].files",hasSize(1)));
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"description\":\"Still valid\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/products/{id}",id).contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"HIDDEN\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}/files/{file}",id,section,last)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/products/{id}/sections/{section}",id,section)).andExpect(status().isNoContent());
+    }
+
+    private UUID confirmSyntheticDownloadFile(UUID id,UUID section,String name) throws Exception {
+        var issued=mockMvc.perform(get("/api/products/{id}/sections/{section}/files/presigned-url",id,section).param("filename",name))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode upload=objectMapper.readTree(issued.getResponse().getContentAsString());
+        ObjectNode body=objectMapper.createObjectNode();body.put("key",upload.get("key").asText());body.put("fileName",name);
+        body.put("fileSize",1);body.put("fileType","text/plain");
+        var confirmed=mockMvc.perform(post("/api/products/{id}/sections/{section}/files/confirm-upload",id,section)
+                .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isCreated()).andReturn();
+        return UUID.fromString(objectMapper.readTree(confirmed.getResponse().getContentAsString()).get("fileId").asText());
+    }
+
+    @Test
+    void nonOwnerDeleteCannotReachStorageCleanupButOwnerDeleteCan() throws Exception {
+        User owner = persistUser("media-delete-owner@example.test");
+        User other = persistUser("media-delete-other@example.test");
+        for (String type : List.of("COURSE","DOWNLOAD","CONSULTATION")) {
+            currentUser.set(owner.getUserId());
+            UUID id = switch(type) {
+                case "COURSE" -> createCourseProduct(owner);
+                case "DOWNLOAD" -> createDownloadProduct(owner,"Files");
+                default -> createConsultationProduct(owner);
+            };
+            mockMvc.perform(post("/api/products/{id}/media/gallery",id).contentType("image/png").content(new byte[]{1}))
+                    .andExpect(status().isOk());
+            Mockito.clearInvocations(spacesS3Service);
+            currentUser.set(other.getUserId());
+            mockMvc.perform(delete("/api/products/{id}",id)).andExpect(status().isForbidden());
+            Mockito.verifyNoInteractions(spacesS3Service);
+            currentUser.set(owner.getUserId());
+            mockMvc.perform(get("/api/products/{id}",id)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.galleryImages",hasSize(1)));
+            mockMvc.perform(delete("/api/products/{id}",id)).andExpect(status().isNoContent());
+            Mockito.verify(spacesS3Service).delete(Mockito.anyString());
+        }
+    }
+
+    @Test
+    void downloadConfirmationSupportsUnknownBrowserMimeTypeAndStorageParameters() throws Exception {
+        User owner = persistUser("unknown-mime@example.test"); currentUser.set(owner.getUserId());
+        UUID id = createDownloadProduct(owner,"Opaque file"); UUID section = getDownloadSectionId(id);
+        MvcResult result = mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url",id,section)
+                .param("filename","opaque.unknown")).andExpect(status().isOk()).andReturn();
+        JsonNode issued = objectMapper.readTree(result.getResponse().getContentAsString());
+        String key=issued.get("key").asText();
+        Mockito.when(spacesS3Service.head(key)).thenReturn(software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder()
+                .contentLength(1L).contentType("application/octet-stream; charset=binary").build());
+        ObjectNode body=objectMapper.createObjectNode(); body.put("sectionId",section.toString());body.put("key",key);
+        body.put("fileName","opaque.unknown");body.put("fileSize",1);body.put("fileType","");
+        for(int attempt=0;attempt<2;attempt++) {
+            mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+                    .andExpect(status().isCreated());
+        }
+        assertEquals(1,fileDownloadProductRepository.count());
+        assertEquals("application/octet-stream",fileDownloadProductRepository.findAll().get(0).getFileType());
+    }
+
+    @Test
+    void confirmationRejectsForeignUnissuedMissingAndMismatchedUploads() throws Exception {
+        User owner = persistUser("receipt-owner@example.test");
+        currentUser.set(owner.getUserId());
+        UUID productId = createDownloadProduct(owner,"Receipt target");
+        UUID sectionId = getDownloadSectionId(productId);
+        MvcResult issued = mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url",productId,sectionId)
+                        .param("filename","notes.pdf")).andExpect(status().isOk()).andReturn();
+        JsonNode upload = objectMapper.readTree(issued.getResponse().getContentAsString());
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("sectionId",sectionId.toString()); body.put("fileName","notes.pdf");
+        body.put("fileSize",1234); body.put("fileType","application/pdf");
+        String key = upload.get("key").asText();
+        // An invented key in the correct namespace still lacks a server-issued receipt.
+        body.put("key",key.replace(key.substring(key.lastIndexOf('/')+1,key.lastIndexOf('/')+37),UUID.randomUUID().toString()));
+        for (String endpoint : List.of("/api/files/confirm-upload","/api/products/"+productId+"/sections/"+sectionId+"/files/confirm-upload")) {
+            mockMvc.perform(post(endpoint).contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        }
+        User foreign = persistUser("receipt-foreign@example.test");
+        currentUser.set(foreign.getUserId());
+        UUID foreignId = createDownloadProduct(foreign,"Foreign receipt"); UUID foreignSection = getDownloadSectionId(foreignId);
+        MvcResult foreignUpload = mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url",foreignId,foreignSection)
+                .param("filename","notes.pdf")).andExpect(status().isOk()).andReturn();
+        currentUser.set(owner.getUserId());
+        body.put("key",objectMapper.readTree(foreignUpload.getResponse().getContentAsString()).get("key").asText());
+        for (String endpoint : List.of("/api/files/confirm-upload","/api/products/"+productId+"/sections/"+sectionId+"/files/confirm-upload")) {
+            mockMvc.perform(post(endpoint).contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isForbidden());
+        }
+        body.put("key",key);
+        Mockito.when(spacesS3Service.head(key)).thenThrow(software.amazon.awssdk.services.s3.model.NoSuchKeyException.builder().message("synthetic missing object").build());
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        Mockito.doReturn(software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder().contentLength(1233L).contentType("application/pdf").build()).when(spacesS3Service).head(key);
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        Mockito.doReturn(software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder().contentLength(1234L).contentType("text/plain").build()).when(spacesS3Service).head(key);
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        body.put("fileSize",-1);
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        assertEquals(0,fileDownloadProductRepository.count());
+        body.put("fileSize",1234); body.put("fileType","invalid mime");
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        body.put("fileType","application/pdf"); body.put("fileUrl","https://untrusted.example/asset");
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        assertEquals(0,fileDownloadProductRepository.count());
+        body.remove("fileUrl");
+        var receipt = uploadReceipts.findAll().stream().filter(value -> value.getObjectKey().equals(key)).findFirst().orElseThrow();
+        receipt.setExpiresAt(java.time.Instant.now().minusSeconds(1));
+        uploadReceipts.saveAndFlush(receipt);
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isBadRequest());
+        assertEquals(0,fileDownloadProductRepository.count());
+        receipt.setExpiresAt(java.time.Instant.now().plusSeconds(300));
+        uploadReceipts.saveAndFlush(receipt);
+        Mockito.doReturn(software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder().contentLength(1234L).contentType("application/pdf").build()).when(spacesS3Service).head(key);
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isCreated());
+        assertEquals(1,fileDownloadProductRepository.count(),"Rejected confirms must preserve the unused receipt for a valid retry");
+    }
+
+    @Test
     void canonicalDownloadFileEndpoints_supportDownloadProductsAndRejectCourseProducts() throws Exception {
         User owner = persistUser("owner@example.com");
         currentUser.set(owner.getUserId());
@@ -927,16 +1115,19 @@ class ProductControllerIntegrationTest {
         UUID downloadId = createDownloadProduct(owner, "Files");
         UUID downloadSectionId = getDownloadSectionId(downloadId);
 
-        mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url", downloadId, downloadSectionId)
+        MvcResult presigned = mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url", downloadId, downloadSectionId)
                         .param("filename", "notes.pdf"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fileId").exists())
-                .andExpect(jsonPath("$.presignedUrl").value("https://signed.example.com/upload"));
+                .andExpect(jsonPath("$.presignedUrl").value("https://signed.example.com/upload")).andReturn();
 
         ObjectNode confirmBody = objectMapper.createObjectNode();
         confirmBody.put("sectionId", downloadSectionId.toString());
-        confirmBody.put("key", "users-content/test/download_section_files/" + downloadSectionId + "/file_notes.pdf");
-        confirmBody.put("fileUrl", "https://cdn.example.com/notes.pdf");
+        JsonNode issued = objectMapper.readTree(presigned.getResponse().getContentAsString());
+        confirmBody.put("key", issued.get("key").asText());
+        confirmBody.put("fileUrl", issued.get("fileUrl").asText());
+        Mockito.when(spacesS3Service.head(issued.get("key").asText())).thenReturn(
+                software.amazon.awssdk.services.s3.model.HeadObjectResponse.builder().contentLength(1234L).contentType("application/pdf").build());
         confirmBody.put("fileName", "notes.pdf");
         confirmBody.put("fileSize", 1234);
         confirmBody.put("fileType", "application/pdf");
@@ -951,6 +1142,10 @@ class ProductControllerIntegrationTest {
 
         String fileId = objectMapper.readTree(confirmResult.getResponse().getContentAsString()).get("fileId").asText();
         assertEquals(1, fileDownloadProductRepository.count());
+        mockMvc.perform(post("/api/files/confirm-upload").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(confirmBody)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.fileId").value(fileId));
+        assertEquals(1, fileDownloadProductRepository.count(), "Repeat confirmation must not duplicate metadata");
 
         mockMvc.perform(delete("/api/products/{productId}/sections/{sectionId}/files/{fileId}", downloadId, downloadSectionId, fileId))
                 .andExpect(status().isNoContent());
@@ -962,6 +1157,44 @@ class ProductControllerIntegrationTest {
         mockMvc.perform(get("/api/products/{productId}/sections/{sectionId}/files/presigned-url", courseId, courseSectionId)
                         .param("filename", "video.mp4"))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void missingCalendarExpiryDoesNotBreakOwnerListOrConsultationReads() throws Exception {
+        User owner = persistUser("calendar-expiry-owner@example.test");
+        User other = persistUser("calendar-expiry-other@example.test");
+        currentUser.set(owner.getUserId());
+        UUID productId = createConsultationProduct(owner);
+        var expiry = ZonedDateTime.parse("2027-01-02T10:00:00Z");
+        ConnectedCalendar known = connectedCalendarRepository.saveAndFlush(ConnectedCalendar.builder()
+                .teacherId(owner.getUserId()).provider(ConnectedCalendar.Provider.GOOGLE)
+                .oauthTokenEnc("synthetic-encrypted-access").refreshTokenEnc("synthetic-encrypted-refresh").expiresAt(expiry).build());
+        ConnectedCalendar unknown = connectedCalendarRepository.saveAndFlush(ConnectedCalendar.builder()
+                .teacherId(owner.getUserId()).provider(ConnectedCalendar.Provider.MICROSOFT)
+                .oauthTokenEnc("synthetic-encrypted-access").refreshTokenEnc("synthetic-encrypted-refresh").expiresAt(null).build());
+        connectedCalendarRepository.saveAndFlush(ConnectedCalendar.builder()
+                .teacherId(owner.getUserId()).provider(ConnectedCalendar.Provider.ICLOUD)
+                .oauthTokenEnc("synthetic-encrypted-access").refreshTokenEnc("synthetic-encrypted-refresh").expiresAt(expiry).build());
+        var foreign = connectedCalendarRepository.saveAndFlush(ConnectedCalendar.builder()
+                .teacherId(other.getUserId()).provider(ConnectedCalendar.Provider.GOOGLE)
+                .oauthTokenEnc("synthetic-encrypted-access").refreshTokenEnc("synthetic-encrypted-refresh").expiresAt(null).build());
+        for (String path : List.of("/api/calendars", "/api/products/" + productId,
+                "/api/products/getProduct?productId=" + productId + "&type=CONSULTATION")) {
+            var result = mockMvc.perform(get(path)).andExpect(status().isOk()).andReturn();
+            JsonNode response = objectMapper.readTree(result.getResponse().getContentAsString());
+            JsonNode calendars = response.isArray() ? response : response.path("details").path("connectedCalendars");
+            assertEquals(3, calendars.size());
+            java.util.Map<String, JsonNode> byId = new java.util.HashMap<>();
+            calendars.forEach(c -> byId.put(c.path("id").asText(), c));
+            assertFalse(byId.containsKey(foreign.getId().toString()));
+            JsonNode missing = byId.get(unknown.getId().toString()); assertNotNull(missing);
+            assertEquals("MICROSOFT", missing.path("provider").asText());
+            assertTrue(missing.path("expiresAt").isNull() || missing.path("expiresAt").isMissingNode());
+            assertEquals(expiry.toInstant(), ZonedDateTime.parse(byId.get(known.getId().toString()).path("expiresAt").asText()).toInstant());
+            assertFalse(result.getResponse().getContentAsString().contains("synthetic-encrypted-access"));
+            assertFalse(result.getResponse().getContentAsString().contains("synthetic-encrypted-refresh"));
+        }
+        org.junit.jupiter.api.Assertions.assertNull(connectedCalendarRepository.findById(unknown.getId()).orElseThrow().getExpiresAt());
     }
 
     @Test
