@@ -84,7 +84,16 @@ class ProductEntitlementIntegrationTest {
 
     @Test
     void freePublishedProductCanBeEnrolledAndAppearsInLibrary() throws Exception {
-        CourseProduct product = createCourse(BigDecimal.ZERO, ProductStatus.PUBLISHED);
+        assertFreePublishedCourseEnrollment(BigDecimal.ZERO);
+    }
+
+    @Test
+    void legacyNullCoursePriceCanBeEnrolledAndAppearsInLibrary() throws Exception {
+        assertFreePublishedCourseEnrollment(null);
+    }
+
+    private void assertFreePublishedCourseEnrollment(BigDecimal price) throws Exception {
+        CourseProduct product = createCourse(price, ProductStatus.PUBLISHED);
 
         mockMvc.perform(post("/api/entitlements/products/{productId}/enroll", product.getId())
                         .cookie(authCookie(learner), csrfCookie())
