@@ -14,12 +14,15 @@ import com.myproject.video.video_platform.service.user.CurrentUserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -95,6 +98,61 @@ class CreatorReportingServicesTest {
         assertThrows(ResourceNotFoundException.class, () -> salesService.order(UUID.randomUUID()));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"today, 1", "7d, 7", "30d, 30", "90d, 90"})
+    void salesUsesUtcEventWindowsAndEqualPreviousPeriod(String period, int days) {
+        CreatorSalesService sales = new CreatorSalesService(currentUserService, reportingRepository,
+                Clock.fixed(NOW, ZoneOffset.ofHours(14)));
+        Instant end = Instant.parse("2026-08-23T00:00:00Z");
+        Instant start = end.minus(days, ChronoUnit.DAYS);
+        Instant previousStart = start.minus(days, ChronoUnit.DAYS);
+        User buyer = user("Window", "Buyer", "sales-window@example.test");
+        CommerceOrder current = paidOrder(buyer, start.minusSeconds(60), start, 5_000);
+        CommerceOrder previous = paidOrder(buyer, previousStart, previousStart, 1_000);
+        CommerceOrder tooEarly = paidOrder(buyer, previousStart.minusSeconds(1), previousStart.minusSeconds(1), 9_000);
+        CommerceOrder tooLate = paidOrder(buyer, end, end, 8_000);
+        CommerceOrder refund = order(buyer, CommerceOrderStatus.REFUNDED, start.minusSeconds(60).toString(), 1_500,
+                item("Refunded", ProductType.COURSE, 1_500));
+        refund.setPaidAt(start.minusSeconds(30));
+        refund.setRefundedAt(end.minusSeconds(1));
+        CommerceOrder failure = order(buyer, CommerceOrderStatus.FAILED, start.minusSeconds(60).toString(), 700,
+                item("Failed", ProductType.COURSE, 700));
+        failure.setFailedAt(start);
+        stub(List.of(current, previous, tooEarly, tooLate, refund, failure), List.of());
+
+        var summary = sales.summary(period);
+        assertEquals(period, summary.period());
+        assertEquals(List.of("EUR 50", "1", "EUR 15", "1"),
+                summary.metrics().stream().map(metric -> metric.value()).toList());
+        assertEquals("+400%", summary.metrics().get(0).comparison());
+        assertEquals("No change", summary.metrics().get(1).comparison());
+        assertEquals("unfavorable", summary.metrics().get(2).sentiment());
+        assertEquals("unfavorable", summary.metrics().get(3).sentiment());
+        assertTrue(sales.orders(0, 6, null, "all", null, period, "newest").empty());
+    }
+
+    @Test
+    void salesHidesPendingAtExpiryAndKeepsLivePendingWithoutPaidTotals() {
+        User buyer = user("Pending", "Buyer", "pending-window@example.test");
+        CommerceOrder live = order(buyer, CommerceOrderStatus.PENDING, NOW.toString(), 1_000,
+                item("Live", ProductType.COURSE, 1_000));
+        CommerceOrder expired = order(buyer, CommerceOrderStatus.EXPIRED, NOW.toString(), 2_000,
+                item("Expired", ProductType.COURSE, 2_000));
+        CommerceOrder overdue = order(buyer, CommerceOrderStatus.PENDING, NOW.minusSeconds(60).toString(), 3_000,
+                item("Overdue", ProductType.COURSE, 3_000));
+        live.setExpiresAt(NOW.plusSeconds(1));
+        overdue.setExpiresAt(NOW);
+        stub(List.of(live, expired, overdue), List.of());
+
+        var page = salesService.orders(0, 6, null, "all", null, "today", "newest");
+        assertEquals(List.of(live.getId().toString()), page.content().stream().map(order -> order.id()).toList());
+        assertEquals("pending", salesService.order(live.getId()).status());
+        assertThrows(ResourceNotFoundException.class, () -> salesService.order(overdue.getId()));
+        assertThrows(ResourceNotFoundException.class, () -> salesService.order(expired.getId()));
+        assertEquals(List.of("EUR 0", "0", "EUR 0", "0"),
+                salesService.summary("today").metrics().stream().map(metric -> metric.value()).toList());
+    }
+
     @Test
     void customerPopulationIncludesFreeAccessAndExcludesFailedOnlyUsers() {
         User freeUser = user("Free", null, "free@example.test");
@@ -129,6 +187,58 @@ class CreatorReportingServicesTest {
     }
 
     @Test
+    void revokedOnlyAccessRemainsACustomerWithNoSpendOrActiveProducts() {
+        User customer = user("Revoked", "Only", "revoked-only@example.test");
+        ProductEntitlement revoked = entitlement(customer, UUID.randomUUID(), EntitlementSource.FREE_ENROLLMENT);
+        revoked.setStatus(EntitlementStatus.REVOKED);
+        revoked.setRevokedAt(NOW);
+        stub(List.of(), List.of(revoked));
+
+        var page = customersService.customers(0, 10, null, "buyer", null, "none", "name-asc");
+        assertEquals(1, page.totalElements());
+        assertEquals(customer.getUserId().toString(), page.content().get(0).id());
+        var detail = customersService.customer(customer.getUserId());
+        assertEquals(0, detail.totalSpendCents());
+        assertEquals(0, detail.ordersCount());
+        assertEquals(0, detail.activeAccessCount());
+        assertEquals("buyer", detail.relationshipStatus());
+        assertEquals("none", detail.membershipState());
+        assertEquals("free", detail.access().get(0).source());
+        assertEquals("revoked", detail.access().get(0).status());
+        assertTrue(detail.purchases().isEmpty());
+    }
+
+    @Test
+    void customerActivityKeepsLatestTwentyAndTheEarliestRelationship() {
+        User customer = user("Activity", "Buyer", "activity@example.test");
+        List<CommerceOrder> orders = new ArrayList<>();
+        for (int index = 0; index < 25; index++) {
+            Instant event = NOW.minus(25 - index, ChronoUnit.DAYS);
+            orders.add(paidOrder(customer, event, event, 1_000));
+        }
+        ProductEntitlement oldGrant = entitlement(customer, UUID.randomUUID(), EntitlementSource.FREE_ENROLLMENT);
+        Instant firstRelationship = NOW.minus(200, ChronoUnit.DAYS);
+        oldGrant.setCreatedAt(firstRelationship);
+        oldGrant.setStatus(EntitlementStatus.REVOKED);
+        oldGrant.setRevokedAt(NOW.minusSeconds(5));
+        stub(orders, List.of(oldGrant));
+
+        var detail = customersService.customer(customer.getUserId());
+        assertEquals(firstRelationship, detail.customerSince());
+        assertEquals(NOW.minusSeconds(5), detail.lastActivityAt());
+        assertEquals(20, detail.activity().size());
+        assertEquals("access-revoke-" + oldGrant.getId(), detail.activity().get(0).id());
+        for (int index = 1; index < 20; index++) {
+            CommerceOrder order = orders.get(25 - index);
+            assertEquals("order-" + order.getId() + "-paid", detail.activity().get(index).id());
+            assertEquals("Purchase completed", detail.activity().get(index).label());
+            assertEquals(order.getPaidAt(), detail.activity().get(index).occurredAt());
+        }
+        assertEquals(25_000, detail.totalSpendCents());
+        assertEquals(25, detail.ordersCount());
+    }
+
+    @Test
     void analyticsReturnsDeterministicBucketsAndTruthfulEmptyMembershipData() {
         User buyer = user("Paid", "Buyer", "paid@example.test");
         CommerceOrder paid = order(buyer, CommerceOrderStatus.PAID, "2026-08-20T10:00:00Z", 10_000,
@@ -146,6 +256,66 @@ class CreatorReportingServicesTest {
         var ninetyDays = analyticsService.overview("90d");
         assertEquals(13, ninetyDays.performance().series().size());
         assertThrows(IllegalArgumentException.class, () -> analyticsService.overview("today"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"7d, 7, 7, 6", "30d, 30, 30, 29", "90d, 90, 13, 84"})
+    void analyticsReconcilesUtcBucketEdgesAndZeroBuckets(String period, int days, int points, int lastStartOffset) {
+        CreatorAnalyticsService analytics = new CreatorAnalyticsService(currentUserService, reportingRepository,
+                Clock.fixed(NOW, ZoneOffset.ofHours(14)));
+        Instant end = Instant.parse("2026-08-23T00:00:00Z");
+        Instant start = end.minus(days, ChronoUnit.DAYS);
+        Instant lastStart = start.plus(lastStartOffset, ChronoUnit.DAYS);
+        User first = user("First", "Buyer", "first-window@example.test");
+        User last = user("Last", "Buyer", "last-window@example.test");
+        User previous = user("Previous", "Buyer", "previous-window@example.test");
+        CommerceOrder firstPaid = paidOrder(first, start.minusSeconds(60), start, 1_000);
+        CommerceOrder lastPaid = paidOrder(last, lastStart, lastStart, 2_000);
+        CommerceOrder prior = paidOrder(previous, start.minusSeconds(1), start.minusSeconds(1), 3_000);
+        CommerceOrder future = paidOrder(previous, end, end, 4_000);
+        CommerceOrder refunded = order(previous, CommerceOrderStatus.REFUNDED, start.minusSeconds(60).toString(), 500,
+                item("Refunded Product", ProductType.COURSE, 500));
+        refunded.setPaidAt(start.minusSeconds(30));
+        refunded.setRefundedAt(end.minusSeconds(1));
+        CommerceOrder failed = order(previous, CommerceOrderStatus.FAILED, start.minusSeconds(60).toString(), 600,
+                item("Failed Product", ProductType.COURSE, 600));
+        failed.setFailedAt(start);
+        stub(List.of(firstPaid, lastPaid, prior, future, refunded, failed), List.of());
+
+        var overview = analytics.overview(period);
+        var series = overview.performance().series();
+        assertEquals(points, series.size());
+        assertEquals(1_000, series.get(0).revenue());
+        assertEquals(1, series.get(0).failedPayments());
+        assertEquals(2_000, series.get(points - 1).revenue());
+        assertEquals(1, series.get(points - 1).refunds());
+        assertTrue(series.subList(1, points - 1).stream().allMatch(point ->
+                point.revenue() == 0 && point.orders() == 0 && point.customers() == 0
+                        && point.refunds() == 0 && point.failedPayments() == 0));
+        assertEquals(series, overview.customerGrowth().series());
+        assertEquals(series, overview.paymentHealth().series());
+        assertEquals(3_000, series.stream().mapToLong(point -> point.revenue()).sum());
+        assertEquals(2, series.stream().mapToLong(point -> point.orders()).sum());
+        assertEquals(2, series.stream().mapToLong(point -> point.customers()).sum());
+        assertEquals(List.of("EUR 30", "2", "3"), overview.metrics().stream().map(metric -> metric.value()).toList());
+        assertEquals(0.0, overview.performance().revenueDelta());
+        assertEquals(100.0, overview.performance().orderDelta());
+        assertEquals(3, overview.customerGrowth().summary().totalCustomers());
+        assertEquals(2, overview.customerGrowth().summary().newCustomers());
+        assertEquals(List.of("33.3%", "1"), overview.paymentHealth().metrics().stream().map(metric -> metric.value()).toList());
+    }
+
+    @Test
+    void emptyAnalyticsReportsZeroMetricsAndFiniteComparisons() {
+        stub(List.of(), List.of());
+
+        var overview = analyticsService.overview("30d");
+        assertEquals(List.of("EUR 0", "0", "0"), overview.metrics().stream().map(metric -> metric.value()).toList());
+        assertEquals(0.0, overview.performance().revenueDelta());
+        assertEquals(0.0, overview.performance().orderDelta());
+        assertEquals(List.of("0.0%", "0"), overview.paymentHealth().metrics().stream().map(metric -> metric.value()).toList());
+        assertTrue(overview.products().isEmpty());
+        assertTrue(overview.metrics().stream().allMatch(metric -> metric.comparison().equals("No change")));
     }
 
     @Test
@@ -208,6 +378,13 @@ class CreatorReportingServicesTest {
 
     private static CommerceOrderItem item(String name, ProductType type, long amount) {
         return itemWithId(UUID.randomUUID(), name, type, amount);
+    }
+
+    private static CommerceOrder paidOrder(User buyer, Instant createdAt, Instant paidAt, long total) {
+        CommerceOrder order = order(buyer, CommerceOrderStatus.PAID, createdAt.toString(), total,
+                item("Paid Course", ProductType.COURSE, total));
+        order.setPaidAt(paidAt);
+        return order;
     }
 
     private static CommerceOrderItem itemWithId(UUID productId, String name, ProductType type, long amount) {

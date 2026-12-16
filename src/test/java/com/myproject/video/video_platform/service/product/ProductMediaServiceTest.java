@@ -9,9 +9,12 @@ import com.myproject.video.video_platform.repository.products.ProductRepository;
 import com.myproject.video.video_platform.service.digitalocean.SpacesS3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -85,6 +88,34 @@ class ProductMediaServiceTest {
         assertThrows(ProductMediaException.class, () -> service.addGallery(product.getId(),
                 new ByteArrayInputStream(new byte[1]), 1, "image/webp"));
         verifyNoInteractions(spaces);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"video/mp4", "video/webm"})
+    void promoVideoAcceptsExactMaxAndRejectsOutOfRangeWithoutStorageOrMetadata(String mimeType) {
+        long maxBytes = 100L * 1024 * 1024;
+        service = new ProductMediaService(products, media, authorization, spaces,
+                "https://cdn.example.com/", 10, maxBytes, 2);
+        for (long invalidSize : new long[]{0, maxBytes + 1}) {
+            var invalid = assertThrows(ProductMediaException.class, () -> service.replacePromo(product.getId(),
+                    InputStream.nullInputStream(), invalidSize, mimeType));
+            assertTrue(invalid.getMessage().contains("Media size must be between 1 and " + maxBytes));
+        }
+        verifyNoInteractions(media, spaces);
+
+        var accepted = service.replacePromo(product.getId(), InputStream.nullInputStream(), maxBytes, mimeType);
+        assertEquals("READY", accepted.getStatus());
+        assertEquals(maxBytes, accepted.getSize());
+        verify(spaces).uploadPublicProductMedia(contains("/promo_video/"), any(), eq(maxBytes), eq(mimeType));
+        verify(media).save(any(ProductMedia.class));
+    }
+
+    @Test
+    void promoVideoRejectsUnsupportedMimeTypeWithoutStorageOrMetadata() {
+        var rejected = assertThrows(ProductMediaException.class, () -> service.replacePromo(product.getId(),
+                new ByteArrayInputStream(new byte[]{1}), 1, "video/quicktime"));
+        assertTrue(rejected.getMessage().contains("Unsupported media type"));
+        verifyNoInteractions(media, spaces);
     }
 
     @Test
